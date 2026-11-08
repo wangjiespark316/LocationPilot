@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LocationPilot · iOS 定位模拟器</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+</head>
+<body>
+<div id="app">
+  <aside id="panel">
+    <div class="brand">
+      <div class="logo">📍</div>
+      <div>
+        <h1>LocationPilot</h1>
+        <p class="sub">iOS 定位模拟器（开源技术栈）</p>
+      </div>
+    </div>
+
+    <div class="device-bar" id="deviceBar">
+      <div class="device-head">
+        <span class="muted">设备（点击切换，可多台同时控制）</span>
+        <button class="btn ghost small" id="btnRefresh">重新检测</button>
+      </div>
+      <div id="deviceList" class="device-list">
+        <div class="muted" style="padding:6px 2px">正在检测设备…</div>
+      </div>
+    </div>
+
+    <div id="tunnelWarn" class="warn hidden">
+      <div>
+        <strong id="tunnelTitle">需要建立设备隧道</strong>
+        <p class="muted">iOS 17+ 需先建立 CoreDevice 隧道（仅第一次，约 10–30 秒）。</p>
+      </div>
+      <button class="btn primary" id="btnConnect">建立隧道</button>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="point">单点</button>
+      <button class="tab" data-tab="route">路线</button>
+      <button class="tab" data-tab="joystick">摇杆</button>
+      <button class="tab" data-tab="wizard">⌚开通向导</button>
+      <button class="tab" data-tab="history">历史</button>
+      <button class="tab" data-tab="fav">收藏</button>
+    </div>
+
+    <!-- 单点 -->
+    <section class="tab-body active" id="tab-point">
+      <label>纬度 Latitude</label>
+      <input type="text" id="latInput" placeholder="例如 30.6574">
+      <label>经度 Longitude</label>
+      <input type="text" id="lngInput" placeholder="例如 104.0657">
+      <div class="geo-search">
+        <input type="text" id="geoQuery" placeholder="搜索地点（可选）">
+        <button class="btn ghost" id="btnGeo">搜索</button>
+      </div>
+      <div class="geo-results" id="geoResults"></div>
+      <p class="hint">在地图上 <b>双击</b> 也可以直接选点。</p>
+      <button class="btn primary block" id="btnSet">定位到这里</button>
+      <button class="btn danger block" id="btnReset">恢复真实定位</button>
+    </section>
+
+    <!-- 路线 -->
+    <section class="tab-body" id="tab-route">
+      <p class="hint">在地图上依次点击，添加多个路径点；可导入现成 GPX 轨迹，按运动模式沿路线移动。</p>
+      <div id="waypointList" class="waypoints"></div>
+      <div class="row">
+        <button class="btn ghost small" id="btnUndoWp">撤销一个点</button>
+        <button class="btn ghost small" id="btnClearWp">清空路径</button>
+      </div>
+      <div class="row">
+        <button class="btn ghost small" id="btnGpxImport">📥 导入 GPX</button>
+        <button class="btn ghost small" id="btnGpxExport">📤 导出 GPX</button>
+        <input type="file" id="gpxFile" accept=".gpx,.gpx.xml,application/gpx+xml,text/xml" hidden>
+      </div>
+      <label>运动模式（拟真曲线）</label>
+      <div class="row">
+        <button class="btn ghost small motion-preset primary" data-mode="constant" data-speed="10">匀速</button>
+        <button class="btn ghost small motion-preset" data-mode="walk" data-speed="5">🚶步行</button>
+        <button class="btn ghost small motion-preset" data-mode="bike" data-speed="15">🚴骑行</button>
+        <button class="btn ghost small motion-preset" data-mode="drive" data-speed="40">🚗驾车</button>
+      </div>
+      <label>移动速度</label>
+      <div class="speed-row">
+        <input type="range" id="speed" min="1" max="120" value="10">
+        <span id="speedVal">10 km/h</span>
+      </div>
+      <div class="row">
+        <button class="btn ghost small primary" id="btnLoopOff">单程</button>
+        <button class="btn ghost small" id="btnLoopOn">循环</button>
+      </div>
+      <button class="btn primary block" id="btnStartRoute">开始模拟移动</button>
+      <button class="btn danger block hidden" id="btnStopRoute">停止移动</button>
+    </section>
+
+    <!-- 摇杆 -->
+    <section class="tab-body" id="tab-joystick">
+      <p class="hint">按住方向键，位置将以设定速度持续移动。</p>
+      <div class="dpad">
+        <button class="dpad-btn up" data-dir="up">▲</button>
+        <button class="dpad-btn left" data-dir="left">◀</button>
+        <button class="dpad-btn center" id="jsCenter">●</button>
+        <button class="dpad-btn right" data-dir="right">▶</button>
+        <button class="dpad-btn down" data-dir="down">▼</button>
+      </div>
+      <label>移动速度</label>
+      <div class="speed-row">
+        <input type="range" id="jsSpeed" min="1" max="120" value="15">
+        <span id="jsSpeedVal">15 km/h</span>
+      </div>
+      <button class="btn danger block" id="btnJsReset">恢复真实定位</button>
+    </section>
+
+    <!-- ⌚ 外区功能开通向导 -->
+    <section class="tab-body" id="tab-wizard">
+      <p class="hint">开通国行 Apple Watch 外区健康功能（高血压通知、睡眠呼吸暂停、房颤历史等）。
+        <b>仅用于本人设备，功能受地区监管限制，请自行评估风险。</b></p>
+
+      <label>① 目标地区（推荐香港，节点与定位必须一致）</label>
+      <div class="row">
+        <button class="btn ghost small wz-preset" data-cc="HK" data-lat="22.2817" data-lng="114.1579" data-name="香港·中环">香港</button>
+        <button class="btn ghost small wz-preset" data-cc="US" data-lat="40.7590" data-lng="-73.9845" data-name="纽约·曼哈顿">纽约</button>
+        <button class="btn ghost small wz-preset" data-cc="US" data-lat="34.0522" data-lng="-118.2437" data-name="洛杉矶">洛杉矶</button>
+        <button class="btn ghost small wz-preset" data-cc="SG" data-lat="1.3521" data-lng="103.8198" data-name="新加坡">新加坡</button>
+      </div>
+
+      <label>② 操作清单（按顺序）</label>
+      <ol class="wz-list">
+        <li><b>Apple Watch 关机</b>，全程不要开机</li>
+        <li>iPhone 用数据线连接 Mac，设备栏蓝灯（隧道已建立）</li>
+        <li>iPhone 开「飞行模式」，WiFi 保持开启</li>
+        <li>iPhone 挂<b>全局代理</b>，节点选①中的同一地区；代理需放行局域网（192.168.* / 10.*）</li>
+        <li>点下方「锁定位置」，出现锁定成功提示</li>
+        <li>iPhone 进 设置 → 隐私与安全性 → 定位服务 → <b>关闭</b>，点右侧计时按钮等 <b>10 秒</b>，再重新打开</li>
+        <li>首次用 <b>iPhone Safari</b> 访问 <b>http://本机IP:58765/ca.pem</b> 安装并信任证书（仅一次，见下方说明），再用 <b>https://本机IP:58767</b> 打开本页面，点下方「验证位置」</li>
+        <li>系统定位与 IP 出口都显示目标地区后，打开 iPhone「健康」App → 右上角头像 →「健康核对清单」，开启高血压 / 睡眠呼吸暂停 / 房颤历史（ECG 与房颤历史二选一）</li>
+        <li>全部开完后回本页点「恢复真实定位」，最后再开机手表</li>
+      </ol>
+
+      <div class="row">
+        <button class="btn ghost small" id="wzCountdown">定位服务关闭计时（10 秒）</button>
+        <span id="wzCd" class="muted"></span>
+      </div>
+      <button class="btn primary block" id="wzLock">🔒 锁定位置（每 2 秒强制重注入）</button>
+      <button class="btn danger block" id="wzUnlock">恢复真实定位</button>
+
+      <label>③ 验证（必须在 iPhone Safari 上点）</label>
+      <button class="btn ghost block" id="wzVerify">验证位置：系统定位 + IP 出口</button>
+      <div id="wzResult" class="wz-result muted">两项都需显示为目标地区，否则回到第 4–6 步重做。<br>
+        注：Safari 仅允许在 HTTPS 页面读取系统定位，请按下方说明用 https://本机IP:58767 打开；实在无法配置时，也可直接看 iPhone「天气/地图」App 是否为目标城市。</div>
+      <p class="hint" id="wzLanHint"></p>
+    </section>
+
+    <!-- 历史 -->
+    <section class="tab-body" id="tab-history">
+      <p class="hint">每次路线 / 单点都会自动记录，可回放、导出 GPX 或删除。</p>
+      <div class="row">
+        <button class="btn ghost small" id="btnHistoryRefresh">刷新</button>
+        <button class="btn ghost small" id="btnHistoryClear">清空全部</button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </section>
+
+    <!-- 收藏 -->
+    <section class="tab-body" id="tab-fav">
+      <p class="hint">保存常用地点，点击直接定位。</p>
+      <div class="row">
+        <input type="text" id="favName" placeholder="名称（如家、公司）">
+      </div>
+      <div class="row">
+        <button class="btn ghost small" id="btnAddFav">保存当前坐标</button>
+      </div>
+      <div id="favList" class="fav-list"></div>
+    </section>
+
+    <div class="log-box">
+      <div class="log-head">运行日志</div>
+      <div id="log"></div>
+    </div>
+
+    <div class="footer muted">
+      仅供合法研究与自有设备使用 · 基于 go-ios / pymobiledevice3
+    </div>
+  </aside>
+  <main id="map"></main>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

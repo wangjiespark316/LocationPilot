@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# 运行时自动生成（setup.sh / 首次启动自动创建，勿提交）
+bin/
+certs/
+history/
+*.log
+
+# macOS
+.DS_Store

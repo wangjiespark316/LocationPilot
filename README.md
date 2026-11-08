@@ -1,0 +1,184 @@
+# 📍 LocationPilot — iOS 定位模拟器（macOS）
+
+![platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![python](https://img.shields.io/badge/python-3.13-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+
+在**自己的 iPhone / iPad** 上模拟系统定位的开源 macOS 工具，**无需越狱、无需破解**。底层只使用 Apple
+官方开发者调试服务（DVT `LocationSimulation`），通过开源项目
+[pymobiledevice3](https://github.com/doronz88/pymobiledevice3) 与
+[go-ios](https://github.com/danielpaulus/go-ios) 实现，浏览器内一张 Leaflet 地图完成全部操作。
+
+内置 **⌚ 开通向导**：引导国行 Apple Watch 开启在大陆地区被隐藏的健康功能（高血压通知、睡眠呼吸
+暂停、房颤历史等）。
+
+> ### ⚠️ 使用前请先读
+> - 仅限**你本人拥有的设备**，用于合法的开发调试、地图测试与个人研究。
+> - 本项目不含任何商业软件的授权绕过 / 破解 / 去激活逻辑，也不需要越狱。
+> - **不要**用于考勤打卡欺诈、游戏作弊、伪造位置骗取权益等违反平台规则或当地法律的场景。
+> - 定位模拟只作用于系统定位接口，骗不过需要真实 GPS 信号或带额外风控校验的场景。
+> - 手表健康功能受**地区医疗器械监管**限制，能否开通取决于系统版本，系统更新后可能被收回；
+>   手表给出的健康读数**不构成医疗诊断**，身体不适请就医，风险与后果由使用者自行承担。
+
+---
+
+## 30 秒跑起来
+
+环境要求：一台 Mac（Apple Silicon / Intel 均可）、一根数据线、iPhone / iPad 系统 **iOS 17 及以上**。
+
+```bash
+git clone https://github.com/wangjiespark316/LocationPilot.git
+cd LocationPilot
+bash setup.sh            # 首次运行：自动装好独立 Python 环境与 go-ios，只需一次
+python3 server.py        # 启动控制台，浏览器打开 http://127.0.0.1:58765
+```
+
+也可以直接**双击 `LocationPilot.command`**，首次会自动完成环境配置并打开浏览器。
+
+`setup.sh` 做的事：用 [uv](https://github.com/astral-sh/uv) 装一份独立 Python 3.13（不动系统
+Python）、pip 安装 `pymobiledevice3`、下载单文件版 go-ios 到 `bin/`。虚拟环境、二进制、证书与历史
+记录全部在本地生成，仓库本身只有约 2000 行源码。
+
+### iPhone 一次性准备
+
+1. 数据线直连 Mac（不建议经过扩展坞），弹窗时点「**信任此电脑**」并输入锁屏密码；
+2. 「设置 → 隐私与安全性 → 开发者模式」打开开发者模式并重启；
+3. 网页左侧设备栏出现手机后点「**建立隧道**」，建立期间保持手机**解锁、屏幕常亮**，状态灯变蓝即成功。
+
+---
+
+## ⌚ 开通向导：开启 Apple Watch 外区健康功能
+
+### 原理
+
+Apple 依据 **iPhone 的系统定位 + 网络出口所在地区**判断健康功能可用性。LocationPilot 把系统定位
+模拟到目标地区，同时让 iPhone 走该地区的网络代理，二者一致后，「健康」App 即会出现对应功能入口；
+在手表上激活后，回到大陆日常使用不受影响（系统大版本更新可能重新收回）。
+
+> 目前国行睡眠呼吸暂停、ECG、房颤历史已陆续获批，**高血压通知是主要仍未上线、需要外区激活的功能**。
+> 开通向导按 **USB 数据线**场景设计（全局代理会干扰无线隧道，见下方常见问题）。
+
+### 操作步骤（网页向导内也有同一份清单和计时按钮）
+
+1. **Apple Watch 关机**，整个流程结束前不要开机；
+2. iPhone 用数据线连 Mac，设备栏蓝灯（隧道已建立）；
+3. iPhone 开「飞行模式」，保持 WiFi 开启；
+4. iPhone 挂**全局代理**，节点选目标地区（推荐香港），代理需放行局域网（`192.168.* / 10.*`）；
+5. 向导里选目标地区（香港 / 纽约 / 洛杉矶 / 新加坡），点「**锁定位置**」——驱动每 2 秒强制重注入
+   一次定位，专门扛住「定位服务」开关后的位置回弹；
+6. 进「设置 → 隐私与安全性 → 定位服务」**关闭**，用页面上的计时按钮等 **10 秒**后再重新打开；
+7. 首次需用 iPhone Safari 访问 `http://<Mac局域网IP>:58765/ca.pem` 安装并信任本地证书（仅一次，
+   见下节），再用 `https://<Mac局域网IP>:58767` 打开页面点「**验证位置**」，确认**系统定位**与
+   **IP 出口**两项都显示目标地区；
+8. 打开 iPhone「健康」App → 右上角头像 →「健康核对清单」，开启高血压通知 / 睡眠呼吸暂停 /
+   房颤历史等功能；
+9. 全部开完后回到向导点「**恢复真实定位**」，最后再开机手表。
+
+### iPhone 信任本地证书（仅第一次）
+
+Safari 只允许在 HTTPS 安全上下文读取系统定位。本工具在 58767 端口用本地 CA 自动签发证书，
+换 WiFi / IP 后服务器证书会自动重签、无需重装 CA：
+
+1. iPhone Safari 访问 `http://192.168.x.x:58765/ca.pem`，提示下载描述文件时点「允许」；
+2. 「设置 → 通用 → VPN 与设备管理」安装该描述文件；
+3. 「设置 → 通用 → 关于本机 → 证书信任设置」中，打开对 **LocationPilot Local CA** 的完全信任；
+4. 之后用 `https://192.168.x.x:58767` 打开页面即可。不想配证书，也可以直接用 iPhone 自带的
+   「天气 / 地图」App 确认定位城市。
+
+---
+
+## 日常定位模拟功能
+
+- **单点定位**：地图双击选点 / 经纬度输入 / 地点搜索，一键定位
+- **路线模拟**：多点路径，1–120 km/h 自动移动，支持单程 / 循环
+- **拟真运动曲线**：步行 / 骑行 / 驾车模式，真实加减速、驾车随机等红灯、步行速度自然波动，
+  并叠加米级 GPS 高斯噪声
+- **GPX 导入 / 导出**：支持现成的跑步骑行轨迹（`<trk>/<rte>/<wpt>`），路线可导出标准 GPX
+- **摇杆移动**：按住方向键持续平移，适合 AR / 游戏类实时控制
+- **历史轨迹**：自动记录最近 60 条，可回放、导出、删除（仅存本机 `history/`）
+- **收藏地点**：常用位置本地保存
+- **多设备并行**：多台 iPhone 同时接入时各自独立维持隧道、定位与路线
+- **USB / WiFi 双连接**：首次插线配对信任后，之后同一局域网内可拔线无线使用，界面实时显示
+  🔌 USB / 📶 WiFi 连接徽章
+- **恢复真实定位**：一键清除模拟，回到真实 GPS
+
+---
+
+## 工作原理
+
+iOS 17 起第三方无法直接改写 GPS，只能走 Apple 的开发者调试通道：
+
+| 环节 | 实现方式 |
+|------|----------|
+| 数据通道 | CoreDevice over **RemoteXPC 隧道**（iOS 17+ 必需） |
+| 免 root 隧道 | macOS 借用系统自带 `remoted` 的 native 隧道，**无需 sudo** |
+| 定位服务 | DVT Instruments 的 `LocationSimulation`（与商业工具所用 `com.apple.dt.simulatelocation` 同一官方机制） |
+| 防回弹保活 | 每条设备维持一条 DVT 长连接 + 10 秒心跳，断线自动重连并恢复当前位置；锁定模式 2 秒重注入 |
+| 设备发现 | `remoted` native browse（USB + WiFi），go-ios 经 usbmuxd 仅作 USB 兜底 |
+| USB / WiFi 判定 | `ioreg` 查 USB 设备树（连接建立后 remoted 会把 WiFi 设备也标记为物理连接，不能据此判断） |
+
+隧道建立后只维护一条 DVT 长连接复用所有指令，单点更新约 50ms，路线与摇杆移动平滑。
+
+---
+
+## 手动运行 / 二次开发
+
+```bash
+bash setup.sh                 # 装环境
+python3 server.py             # Web 后端用系统 Python，仅标准库 + cryptography
+.venv/bin/python driver.py    # 设备驱动（pymobiledevice3，常驻，本地 HTTP 58766）
+```
+
+绕过界面直接调用驱动进程：
+
+```bash
+# 设置位置
+curl -X POST localhost:58766/set -H 'Content-Type: application/json' \
+  -d '{"udid":"你的UDID","lat":22.2817,"lng":114.1579}'
+# 恢复真实定位
+curl -X POST localhost:58766/clear -H 'Content-Type: application/json' -d '{"udid":"你的UDID"}'
+```
+
+端口约定：Web HTTP `58765`（可用环境变量 `LP_PORT` 改）、HTTPS `58767`（`LP_HTTPS_PORT`）、
+驱动本地 HTTP `127.0.0.1:58766`。
+
+---
+
+## 常见问题
+
+- **检测不到设备 / 隧道超时**：确认已点「信任」、开发者模式已开、手机解锁且屏幕常亮；第一次必须
+  用数据线完成配对。
+- **WiFi 下报 `No route to host`**：iPhone 上的全局代理（Shadowrocket / Surge 等）接管了 CoreDevice
+  的直连流量。纯 WiFi 定位时暂时关代理；做开通向导这类必须挂代理的操作，**直接插数据线**。
+- **手机锁屏后找不到设备**：remoted 会暂停 WiFi 广播，点亮屏幕即可恢复；长时间挂机建议插线。
+- **go-ios 下载失败**：`setup.sh` 从 GitHub Releases 拉取，网络不通时给终端配置代理后重跑。
+- **地图打不开 / 搜索不可用**：地图瓦片（CARTO / OSM）与 Nominatim 地理编码需要联网；手动输入
+  经纬度和地图选点不依赖外部服务。
+- **端口被占用**：关闭旧的 LocationPilot 窗口，或用 `LP_PORT` / `LP_HTTPS_PORT` 换端口。
+
+---
+
+## 目录结构
+
+```
+LocationPilot/
+├── LocationPilot.command   # 双击启动（首次自动配置）
+├── setup.sh                # 首次环境配置（uv + Python 3.13 + pymobiledevice3 + go-ios）
+├── server.py               # Web 后端（系统 Python，标准库；设备缓存/证书/历史/地理编码）
+├── driver.py               # 设备驱动（native 隧道 + DVT 长连接，跑在 .venv）
+├── discover.py             # 设备发现（native browse + ioreg 物理连接判定）
+├── requirements.txt
+├── web/                    # Leaflet 地图前端（index.html / app.js / style.css）
+├── .venv/                  # 自动生成，已忽略
+├── bin/                    # go-ios 等运行时二进制，自动下载，已忽略
+├── certs/                  # 本地 CA 与服务器证书，首次启动自动生成，已忽略
+└── history/                # 本机历史轨迹，自动生成，已忽略
+```
+
+## 致谢
+
+- [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) — iOS 17+ CoreDevice / DVT 能力
+- [go-ios](https://github.com/danielpaulus/go-ios) — 跨平台 iOS 设备通信
+- [Leaflet](https://leafletjs.com/)、OpenStreetMap / CARTO 瓦片、Nominatim、ipwho.is
+
+## 许可证
+
+[MIT License](LICENSE)。欢迎在保留版权与免责声明的前提下自由使用、修改与分发。
