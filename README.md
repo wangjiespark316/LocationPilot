@@ -20,6 +20,29 @@
 
 ---
 
+## 界面预览
+
+<table>
+  <tr>
+    <th>单点定位 / 地图选点</th>
+    <th>路线模拟（拟真运动曲线 · GPX 导入导出）</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/single-point.png" width="300" alt="单点定位"></td>
+    <td><img src="docs/screenshots/route-motion.png" width="300" alt="路线模拟与运动模式"></td>
+  </tr>
+  <tr>
+    <th>历史轨迹（回放 / 导出 / 删除）</th>
+    <th>⌚ Apple Watch 外区健康功能开通向导</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/history.png" width="300" alt="历史轨迹"></td>
+    <td><img src="docs/screenshots/wizard.png" width="300" alt="Apple Watch 开通向导"></td>
+  </tr>
+</table>
+
+---
+
 ## 30 秒跑起来
 
 环境要求：一台 Mac（Apple Silicon / Intel 均可）、一根数据线、iPhone / iPad 系统 **iOS 17 及以上**。
