@@ -176,6 +176,13 @@ curl -X POST localhost:58766/clear -H 'Content-Type: application/json' -d '{"udi
 - **地图打不开 / 搜索不可用**：地图瓦片（CARTO / OSM）与 Nominatim 地理编码需要联网；手动输入
   经纬度和地图选点不依赖外部服务。
 - **端口被占用**：关闭旧的 LocationPilot 窗口，或用 `LP_PORT` / `LP_HTTPS_PORT` 换端口。
+- **局域网里其他设备能改我手机定位吗**：不能。控制接口（改定位、锁定、清历史等）仅限在 Mac 本机
+  打开的页面调用；局域网打开的页面只能用于向导验证与下载证书，本机浏览器里随便打开的网页也调不动 driver。
+- **HTTPS 起不来 / 证书生成失败**：多为运行 server 的 Python 缺少 `cryptography`。双击
+  `LocationPilot.command` 启动时会自动改用 `.venv` 的 Python；手动运行时请用
+  `.venv/bin/python server.py`，或重跑 `setup.sh`。
+- **改了 driver.py 好像没生效**：新版 server 启动时会自动识别并替换旧版本 driver 进程；
+  若仍异常，手动杀掉占用 58766 端口的进程后重启即可。
 
 ---
 

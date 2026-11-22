@@ -7,13 +7,17 @@ LocationPilot Web 后端（仅标准库，系统 python3 即可运行）
 - 管理 device driver（driver.py，在 .venv 中运行，持有 native 隧道 + DVT 长连接）
 - 把定位/路线命令代理给 driver
 """
+import atexit
 import json
 import os
+import secrets
+import signal
 import socket
 import ssl
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +40,17 @@ HTTPS_PORT = int(os.environ.get("LP_HTTPS_PORT", "58767"))
 HISTORY_DIR = os.path.join(BASE, "history")
 HISTORY_FILE = os.path.join(HISTORY_DIR, "history.json")
 HISTORY_MAX = 60
+
+# --- 访问控制 ---
+# 控制接口只对 Mac 本机打开的页面开放：启动时生成随机令牌并注入本机页面，
+# 局域网其他设备只能打开验证页、下载 CA、查 /api/lan，调不动任何控制接口。
+ACCESS_TOKEN = secrets.token_urlsafe(24)
+# server 调用 driver 时下发的令牌（启动 driver 时经环境变量传递）
+DRIVER_TOKEN = secrets.token_urlsafe(24)
+# 与 driver.py 的 DRIVER_VERSION 对应；不一致说明 58766 上跑的是旧版本 driver，需替换
+EXPECTED_DRIVER_VERSION = "2"
+
+_history_lock = threading.Lock()
 
 _driver_proc = None
 
@@ -65,16 +80,32 @@ def last_json(text):
     return last
 
 
-def http_json(url, payload=None, timeout=30):
+def http_json(url, payload=None, timeout=30, headers=None):
     """向 driver 发 GET/POST JSON。"""
     if payload is None:
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(url, headers=headers or {})
     else:
+        h = {"Content-Type": "application/json"}
+        if headers:
+            h.update(headers)
         req = urllib.request.Request(
             url, data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers=h, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode())
+
+
+def validate_latlng(d):
+    """校验经纬度存在且在合法范围内，返回错误文案或 None。"""
+    if not isinstance(d, dict):
+        return "请求格式不正确"
+    try:
+        lat, lng = float(d.get("lat")), float(d.get("lng"))
+    except Exception:
+        return "经纬度缺失或不是数字"
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return "经纬度超出范围（纬度 ±90、经度 ±180）"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -168,22 +199,79 @@ def driver_health(udid=None):
     return allh
 
 
+def _driver_version():
+    """查询在跑的 driver 版本：无响应返回 None；旧版 driver（无 /version 接口）返回 ""。"""
+    try:
+        r = http_json(DRIVER_URL + "/version", timeout=4)
+        return str(r.get("driver_version", ""))
+    except urllib.error.HTTPError:
+        return ""  # 端口上有进程在应答，但不是当前版本
+    except Exception:
+        return None
+
+
+def _kill_stale_driver():
+    """杀掉占用 driver 端口的旧版本进程。
+    必须只匹配 LISTEN 的进程：lsof -i 默认连「远程端口是 58766」的连接也算，
+    会把正连着旧 driver 的 server 自己误杀（实测踩过）。"""
+    rc, out, err = run(["lsof", "-tiTCP:58766", "-sTCP:LISTEN"])
+    for pid in (out or "").split():
+        try:
+            pid = int(pid)
+            if pid != os.getpid():
+                os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+    for _ in range(10):
+        if _driver_version() is None:
+            return
+        time.sleep(0.5)
+
+
+def _cleanup_driver():
+    if _driver_proc is not None and _driver_proc.poll() is None:
+        _driver_proc.terminate()
+
+
+atexit.register(_cleanup_driver)
+
+
 def ensure_driver():
-    """确保 driver 进程在运行（不绑定设备）。"""
+    """确保 driver 进程在运行且为当前版本：
+    - 旧版本进程（改了 driver.py 后没重启的那种）会被替换，避免新代码不生效；
+    - 本 server 拉起的 driver 在 server 退出时一并结束。"""
     global _driver_proc
-    if driver_health_all() is not None:
-        return True
+    ver = _driver_version()
+    if ver is not None:
+        if ver == EXPECTED_DRIVER_VERSION:
+            return True
+        _kill_stale_driver()
     if not os.path.exists(VENV_PY):
         raise RuntimeError("缺少运行环境 .venv（pymobiledevice3 未安装）")
-    logf = open(DRIVER_LOG, "w")
+    logf = open(DRIVER_LOG, "a")
+    logf.write(f"\n===== driver 启动 {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
+    logf.flush()
+    env = dict(os.environ)
+    env["LP_DRIVER_TOKEN"] = DRIVER_TOKEN
     _driver_proc = subprocess.Popen(
         [VENV_PY, DRIVER], stdout=logf, stderr=subprocess.STDOUT,
-        cwd=BASE, start_new_session=True)
+        cwd=BASE, start_new_session=True, env=env)
     for _ in range(40):
         time.sleep(1)
-        if driver_health_all() is not None:
+        if _driver_version() == EXPECTED_DRIVER_VERSION:
             return True
-    return driver_health_all() is not None
+    return _driver_version() == EXPECTED_DRIVER_VERSION
+
+
+def driver_call(path, payload=None, timeout=30):
+    """调用 driver 接口（带令牌）；driver 不在/崩溃时自动拉起并重试一次。"""
+    hdr = {"X-LP-Token": DRIVER_TOKEN}
+    try:
+        return http_json(DRIVER_URL + path, payload, timeout=timeout, headers=hdr)
+    except Exception:
+        if not ensure_driver():
+            raise
+        return http_json(DRIVER_URL + path, payload, timeout=timeout, headers=hdr)
 
 
 def connect_device(udid):
@@ -191,7 +279,7 @@ def connect_device(udid):
     if not ensure_driver():
         raise RuntimeError("driver 启动失败，请查看 driver.log")
     try:
-        http_json(DRIVER_URL + "/connect", {"udid": udid}, timeout=60)
+        driver_call("/connect", {"udid": udid}, timeout=60)
     except Exception:
         pass
     # 等待该设备隧道连接
@@ -223,14 +311,15 @@ def save_history(rows):
 
 
 def add_history(entry):
-    rows = load_history()
-    pts = entry.get("points", [])
-    # 路线点过多时降采样，控制 history 文件体积
-    if len(pts) > 300:
-        idxs = sorted(set(round(i * (len(pts) - 1) / 299) for i in range(300)))
-        entry["points"] = [pts[i] for i in idxs]
-    rows.insert(0, entry)
-    save_history(rows[:HISTORY_MAX])
+    with _history_lock:
+        rows = load_history()
+        pts = entry.get("points", [])
+        # 路线点过多时降采样，控制 history 文件体积
+        if len(pts) > 300:
+            idxs = sorted(set(round(i * (len(pts) - 1) / 299) for i in range(300)))
+            entry["points"] = [pts[i] for i in idxs]
+        rows.insert(0, entry)
+        save_history(rows[:HISTORY_MAX])
 
 
 def device_name(udid):
@@ -284,6 +373,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _is_local(self):
+        return self.client_address[0] in ("127.0.0.1", "::1")
+
+    def _authorized(self):
+        """控制与状态接口只对本机开放；局域网请求需带页面注入的令牌（只有本机页面有）。"""
+        if self._is_local():
+            return True
+        tok = self.headers.get("X-LP-Token")
+        return bool(tok) and tok == ACCESS_TOKEN
+
+    def serve_index(self):
+        """本机打开时把访问令牌注入页面供前端调控制接口；局域网打开不注入。"""
+        try:
+            with open(os.path.join(WEB, "index.html"), "r", encoding="utf-8") as f:
+                html = f.read()
+        except FileNotFoundError:
+            self.send_error(404)
+            return
+        if self._is_local():
+            tag = f'<script>window.LP_TOKEN = "{ACCESS_TOKEN}";</script>'
+            if '<script src="app.js"></script>' in html:
+                html = html.replace('<script src="app.js"></script>',
+                                    tag + '<script src="app.js"></script>')
+            else:
+                html = html.replace("</body>", tag + "</body>")
+        body = html.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def serve_ca(self):
         """提供本地 CA 根证书下载（iPhone Safari 访问会提示安装描述文件）。"""
         try:
@@ -303,6 +424,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         p = u.path
+        # 状态/历史/搜索接口仅限本机（局域网访客只可打开页面、下载 CA、查 /api/lan）
+        if p in ("/api/state", "/api/history", "/api/geocode") and not self._authorized():
+            self.send_json({"ok": False, "error": "未授权：该接口仅限本机访问"}, 403)
+            return
         if p == "/api/state":
             devs = detect_devices()
             health = driver_health_all() or {}
@@ -331,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(u.query).get("q", [""])[0]
             self.send_json({"results": geocode(q)})
         elif p in ("/", "/index.html"):
-            self.serve_file(os.path.join(WEB, "index.html"), "text/html; charset=utf-8")
+            self.serve_index()
         elif p == "/app.js":
             self.serve_file(os.path.join(WEB, "app.js"), "application/javascript; charset=utf-8")
         elif p == "/style.css":
@@ -341,12 +466,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = urllib.parse.urlparse(self.path).path
+        if not self._authorized():
+            self.send_json({"ok": False, "error": "未授权：控制接口仅限本机访问"}, 403)
+            return
         length = int(self.headers.get("Content-Length", 0) or 0)
         payload = {}
         if length:
             try:
                 payload = json.loads(self.rfile.read(length).decode() or "{}")
             except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
                 payload = {}
         try:
             if p == "/api/connect":
@@ -366,8 +496,13 @@ class Handler(BaseHTTPRequestHandler):
                     err = h.get("error") or "隧道建立超时，请解锁 iPhone 并保持屏幕常亮后重试"
                     self.send_json({"ok": False, "error": err, "udid": udid})
             elif p == "/api/location":
-                r = http_json(DRIVER_URL + "/set", payload, timeout=30)
-                if r.get("ok") and payload.get("lat") is not None:
+                err = validate_latlng(payload)
+                if err:
+                    self.send_json({"ok": False, "error": err}, 400)
+                    return
+                r = driver_call("/set", payload, timeout=30)
+                # 摇杆等高频调用传 record=false，不记历史（旧实现每 0.8 秒一条会刷满 60 条上限）
+                if r.get("ok") and payload.get("record", True):
                     add_history({"id": f"h{int(time.time()*1000)}",
                                  "ts": time.time(), "type": "point",
                                  "udid": payload.get("udid"),
@@ -376,13 +511,25 @@ class Handler(BaseHTTPRequestHandler):
                                              "lng": float(payload["lng"])}]})
                 self.send_json(r)
             elif p == "/api/lock":
-                r = http_json(DRIVER_URL + "/lock", payload, timeout=30)
+                err = validate_latlng(payload)
+                if err:
+                    self.send_json({"ok": False, "error": err}, 400)
+                    return
+                r = driver_call("/lock", payload, timeout=30)
                 self.send_json(r)
             elif p == "/api/reset" or p == "/api/unlock":
-                r = http_json(DRIVER_URL + "/unlock", payload, timeout=30)
+                r = driver_call("/unlock", payload, timeout=30)
                 self.send_json(r)
             elif p == "/api/route/start":
-                r = http_json(DRIVER_URL + "/route/start", payload, timeout=30)
+                pts_err = None
+                for x in payload.get("points", []):
+                    pts_err = validate_latlng(x)
+                    if pts_err:
+                        break
+                if pts_err:
+                    self.send_json({"ok": False, "error": pts_err}, 400)
+                    return
+                r = driver_call("/route/start", payload, timeout=30)
                 if r.get("ok"):
                     add_history({"id": f"h{int(time.time()*1000)}",
                                  "ts": time.time(), "type": "route",
@@ -396,7 +543,7 @@ class Handler(BaseHTTPRequestHandler):
                                             for x in payload.get("points", [])]})
                 self.send_json(r)
             elif p == "/api/route/stop":
-                r = http_json(DRIVER_URL + "/route/stop", payload, timeout=10)
+                r = driver_call("/route/stop", payload, timeout=10)
                 self.send_json(r)
             elif p == "/api/history/replay":
                 row = next((x for x in load_history() if x.get("id") == payload.get("id")), None)
@@ -407,21 +554,23 @@ class Handler(BaseHTTPRequestHandler):
                 if udid and not (driver_health(udid) or {}).get("connected"):
                     connect_device(udid)
                 if row["type"] == "route":
-                    r = http_json(DRIVER_URL + "/route/start", {
+                    r = driver_call("/route/start", {
                         "udid": udid, "points": row["points"],
                         "speed": row.get("speed", 10), "loop": row.get("loop", False),
                         "mode": row.get("mode", "constant")}, timeout=30)
                 else:
                     p0 = row["points"][0]
-                    r = http_json(DRIVER_URL + "/set",
-                                  {"udid": udid, "lat": p0["lat"], "lng": p0["lng"]},
-                                  timeout=30)
+                    r = driver_call("/set",
+                                    {"udid": udid, "lat": p0["lat"], "lng": p0["lng"]},
+                                    timeout=30)
                 self.send_json(r)
             elif p == "/api/history/delete":
-                save_history([x for x in load_history() if x.get("id") != payload.get("id")])
+                with _history_lock:
+                    save_history([x for x in load_history() if x.get("id") != payload.get("id")])
                 self.send_json({"ok": True})
             elif p == "/api/history/clear":
-                save_history([])
+                with _history_lock:
+                    save_history([])
                 self.send_json({"ok": True})
             else:
                 self.send_error(404)
@@ -476,6 +625,7 @@ def ensure_certs():
                 serialization.Encoding.PEM,
                 serialization.PrivateFormat.TraditionalOpenSSL,
                 serialization.NoEncryption()))
+        os.chmod(path, 0o600)  # 私钥仅当前用户可读
 
     # 1) 根 CA（固定，只生成一次）
     if not (os.path.exists(CA_PEM) and os.path.exists(CA_KEY)):
@@ -546,6 +696,15 @@ def run_https():
 
 
 def main():
+    # SIGTERM/SIGHUP（关终端窗口、kill）时也清理本 server 拉起的 driver；
+    # atexit 只覆盖正常退出与 Ctrl+C
+    def _term(signum, frame):
+        _cleanup_driver()
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, _term)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _term)
+
     # 生成/续期本地 CA 与服务器证书（iPhone 信任 CA 一次即可，换 IP 自动重签）
     try:
         ips = ensure_certs()
@@ -553,6 +712,10 @@ def main():
     except Exception as e:
         ips, have_https = [], False
         print(f"[警告] 证书生成失败，HTTPS 不可用：{e}")
+        if isinstance(e, ModuleNotFoundError):
+            print("  原因：当前 Python 缺少 cryptography。"
+                  "双击 LocationPilot.command 启动会自动改用 .venv 的 Python；"
+                  "手动运行时请用 .venv/bin/python server.py，或重跑 setup.sh。")
 
     # 绑定 0.0.0.0：iPhone 可在同一 WiFi 下用局域网地址打开页面
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)

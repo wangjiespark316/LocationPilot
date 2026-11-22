@@ -1,6 +1,10 @@
 /* LocationPilot 前端交互 */
 const $ = (id) => document.getElementById(id);
-const API = (path, opts) => fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts }).then(r => r.json());
+/* 访问令牌：server 仅向本机打开的页面注入 window.LP_TOKEN；局域网页面没有，
+   其控制接口请求会被 server 拒绝（向导验证是纯前端检测，不受影响） */
+const LP_HEADERS = { 'Content-Type': 'application/json' };
+if (window.LP_TOKEN) LP_HEADERS['X-LP-Token'] = window.LP_TOKEN;
+const API = (path, opts) => fetch(path, { headers: LP_HEADERS, ...opts }).then(r => r.json());
 
 function log(msg, type = '') {
   const el = $('log');
@@ -137,7 +141,7 @@ $('btnConnect').onclick = async () => {
   log('正在建立 CoreDevice 隧道（iOS 17+ 首次较慢）…', 'warn');
   try {
     const r = await fetch('/api/connect', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: LP_HEADERS,
       body: JSON.stringify({ udid: activeUdid })
     }).then(r => r.json());
     if (r.ok) { log('隧道建立成功', 'ok'); toast('隧道已连接'); }
@@ -331,7 +335,7 @@ async function jsTick() {
   const dLng = (dist * dx) / (111.32 * Math.cos(jsState.lat * Math.PI / 180));
   jsState.lat += dLat; jsState.lng += dLng;
   setTarget(jsState.lat, jsState.lng, false);
-  const r = await API('/api/location', { method: 'POST', body: JSON.stringify({ lat: jsState.lat, lng: jsState.lng, udid: activeUdid }) });
+  const r = await API('/api/location', { method: 'POST', body: JSON.stringify({ lat: jsState.lat, lng: jsState.lng, udid: activeUdid, record: false }) });
   if (!r.ok) { log('摇杆发送失败：' + r.error, 'err'); clearInterval(jsTimer); jsTimer = null; }
 }
 $('jsSpeed').onchange = (e) => jsState.speed = parseFloat(e.target.value);
@@ -503,7 +507,7 @@ async function loadHistoryList() {
         if (act === 'replay') {
           if (r.udid) activeUdid = r.udid;
           const res = await fetch('/api/history/replay', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: LP_HEADERS,
             body: JSON.stringify({ id: r.id })
           }).then(x => x.json());
           if (res.ok) {
@@ -521,7 +525,7 @@ async function loadHistoryList() {
           downloadText(name + '.gpx', buildGpx(r.points, name));
         } else if (act === 'del') {
           await fetch('/api/history/delete', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: LP_HEADERS,
             body: JSON.stringify({ id: r.id })
           });
           loadHistoryList();
@@ -534,7 +538,7 @@ async function loadHistoryList() {
 $('btnHistoryRefresh').onclick = loadHistoryList;
 $('btnHistoryClear').onclick = async () => {
   if (!confirm('确定清空全部历史记录？此操作不可恢复。')) return;
-  await fetch('/api/history/clear', { method: 'POST' });
+  await fetch('/api/history/clear', { method: 'POST', headers: LP_HEADERS });
   loadHistoryList();
   toast('已清空历史');
 };

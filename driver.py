@@ -10,6 +10,7 @@ LocationPilot device driver（常驻进程，多设备）
 import asyncio
 import contextlib
 import json
+import logging
 import math
 import os
 import random
@@ -25,6 +26,16 @@ from pymobiledevice3.services.dvt.instruments.location_simulation import Locatio
 PORT = 58766
 HEARTBEAT_SEC = 10   # 普通模式保活心跳间隔
 LOCK_INTERVAL_SEC = 2.0  # 锁定模式：2 秒强制重注入
+
+# driver 版本号：server 启动时据此识别并替换旧版本进程（改了 driver 不重启不生效的问题）
+DRIVER_VERSION = "2"
+# server 启动 driver 时通过环境变量下发随机令牌，POST 接口必须带 X-LP-Token 才放行；
+# 未设置令牌（手动单独运行 driver）时，拒绝带 Origin 的浏览器跨站请求
+DRIVER_TOKEN = os.environ.get("LP_DRIVER_TOKEN", "")
+
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s [driver] %(message)s", datefmt="%H:%M:%S")
+log = logging.getLogger("lp-driver")
 
 # 拟真运动参数（cruise 由用户速度覆盖）
 # accel/decel：加减速 km/h/s；jitter：GPS 噪声标准差(米)；stops：红绿灯停车；cv：巡航速度波动(相对)
@@ -90,6 +101,7 @@ class DeviceSession:
             self.loc = await self.loc_cm.__aenter__()
             self.connected = True
             self.error = ""
+            log.info("设备 …%s 已连接（%s）", self.udid[-4:], self.transport)
             if self.last_location is not None:
                 with contextlib.suppress(Exception):
                     await self.loc.set(*self.last_location)
@@ -97,6 +109,7 @@ class DeviceSession:
         except Exception as e:
             self.error = f"{type(e).__name__}: {e}"
             self.connected = False
+            log.warning("设备 …%s 连接失败：%s", self.udid[-4:], self.error)
             return False
         finally:
             self._connecting = False
@@ -126,17 +139,19 @@ class DeviceSession:
         await self.set(lat, lng)
 
     async def clear(self):
+        """恢复真实定位。失败时抛异常、不再吞掉，由调用方如实反馈给用户。"""
         self.stop_route()
         self.lock_mode = False
-        self.last_location = None
         self.route_state = None
-        try:
-            await self._with_reconnect(lambda: self.loc.clear())
-        except Exception:
-            pass
+        # 先清本地状态：即使设备侧清除失败，心跳也不会再重注入模拟坐标
+        self.last_location = None
+        if self.loc is None:
+            return True
+        await self._with_reconnect(lambda: self.loc.clear())
+        return True
 
     async def unlock(self):
-        await self.clear()
+        return await self.clear()
 
     # ------------------------------------------------------------------ 心跳
     def start_heartbeat(self):
@@ -174,15 +189,29 @@ class DeviceSession:
 
     # ------------------------------------------------------------------ 路线
     def stop_route(self):
-        if self.route_task:
+        task = self.route_task
+        if task:
             self.route_stop.set()
             self.route_task = None
+            # 旧实现只靠事件位轮询退出，卡在重连里时停止响应很慢；同时取消任务立即生效
+            if LOOP is not None:
+                LOOP.call_soon_threadsafe(task.cancel)
 
     async def play_route(self, points, speed_kmh, loop, mode="constant"):
         self.stop_route()
         self.route_stop = asyncio.Event()
-        self.route_task = asyncio.ensure_future(
-            self._route_loop(points, float(speed_kmh), bool(loop), mode, self.route_stop))
+        stop_evt = self.route_stop
+
+        async def _runner():
+            try:
+                await self._route_loop(points, float(speed_kmh), bool(loop), mode, stop_evt)
+            finally:
+                # 路线结束（自然走完/被取消/异常）后复位 route 标志，
+                # 旧实现永不复位，UI 会一直显示“路线中”
+                if self.route_task is asyncio.current_task():
+                    self.route_task = None
+
+        self.route_task = asyncio.ensure_future(_runner())
 
     @staticmethod
     def _haversine(a, b):
@@ -232,6 +261,7 @@ class DeviceSession:
                      phase="moving", wait=0.0, next_stop=random.uniform(0.25, 0.9),
                      cur_cruise=float(cruise))
         self.route_state = state
+        completed = False  # 是否自然到达终点（决定退出时是否清 error）
 
         async def safe_set(lat, lng):
             for _ in range(30):
@@ -310,17 +340,22 @@ class DeviceSession:
                     state["cur_speed"] = 0.0 if mode != "constant" else cruise
                     state["next_stop"] = random.uniform(0.25, 0.9)
                 else:
+                    completed = True
                     break
             try:
                 await asyncio.wait_for(stop_evt.wait(), timeout=tick)
             except asyncio.TimeoutError:
                 pass
-        self.error = ""
+        # 仅自然到达终点才清 error；被停止或 safe_set 重试耗尽退出时保留错误信息，
+        # 旧实现无条件清掉会把“连接中断”的证据抹掉
+        if completed:
+            self.error = ""
 
     # ------------------------------------------------------------------ 状态
     def health(self):
         return {
             "udid": self.udid,
+            "driver_version": DRIVER_VERSION,
             "connected": self.connected,
             "error": self.error,
             "transport": self.transport,
@@ -351,7 +386,8 @@ class SessionManager:
         return s
 
     def health_all(self):
-        return {u: s.health() for u, s in self.sessions.items()}
+        # 先快照再遍历，避免与 HTTP 线程新增会话并发时 dict 尺寸变化报错
+        return {u: s.health() for u, s in list(self.sessions.items())}
 
 
 MANAGER = SessionManager()
@@ -360,7 +396,12 @@ LOOP = None
 
 def call_async(coro):
     fut = asyncio.run_coroutine_threadsafe(coro, LOOP)
-    return fut.result(timeout=90)
+    try:
+        return fut.result(timeout=90)
+    except Exception:
+        # 超时/失败后取消协程，避免它在 LOOP 上继续跑、与后续命令叠加执行
+        fut.cancel()
+        raise
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -379,9 +420,30 @@ class Handler(BaseHTTPRequestHandler):
         udid = data.get("udid") or urllib_qs(query).get("udid", [None])[0]
         return udid
 
+    def _authorized(self):
+        """POST 接口鉴权：server 下发了令牌时必须带对；
+        未设令牌（手动单独运行）时拒绝带 Origin 的浏览器跨站请求，
+        防止随便打开一个网页就能调用本机 driver 改定位。"""
+        if DRIVER_TOKEN:
+            return self.headers.get("X-LP-Token") == DRIVER_TOKEN
+        return self.headers.get("Origin") is None
+
+    @staticmethod
+    def _latlng(data):
+        """校验经纬度存在且在合法范围内，返回 (lat, lng) 或 None。"""
+        try:
+            lat, lng = float(data["lat"]), float(data["lng"])
+        except Exception:
+            return None
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+            return None
+        return lat, lng
+
     def do_GET(self):
         base, _, query = self.path.partition("?")
-        if base == "/health":
+        if base == "/version":
+            self._json({"driver_version": DRIVER_VERSION, "pid": os.getpid()})
+        elif base == "/health":
             udid = urllib_qs(query).get("udid", [None])[0]
             if udid:
                 s = MANAGER.sessions.get(udid)
@@ -400,6 +462,9 @@ class Handler(BaseHTTPRequestHandler):
                 data = json.loads(self.rfile.read(length).decode() or "{}")
             except Exception:
                 data = {}
+        if not self._authorized():
+            self._json({"ok": False, "error": "未授权的请求"}, 403)
+            return
         try:
             udid = self._udid(data, self.path)
             if base == "/connect":
@@ -407,17 +472,26 @@ class Handler(BaseHTTPRequestHandler):
                 ok = call_async(s.connect())
                 self._json({"ok": ok, "error": s.error, "transport": s.transport})
             elif base == "/set":
+                ll = self._latlng(data)
+                if ll is None:
+                    self._json({"ok": False, "error": "经纬度缺失或超出范围"}, 400)
+                    return
                 s = MANAGER.get(udid)
-                call_async(s.set(data["lat"], data["lng"]))
+                call_async(s.set(*ll))
                 self._json({"ok": True})
             elif base == "/lock":
+                ll = self._latlng(data)
+                if ll is None:
+                    self._json({"ok": False, "error": "经纬度缺失或超出范围"}, 400)
+                    return
                 s = MANAGER.get(udid)
-                call_async(s.lock(data["lat"], data["lng"]))
+                call_async(s.lock(*ll))
                 self._json({"ok": True, "lock": True})
             elif base in ("/clear", "/unlock"):
                 s = MANAGER.get(udid)
-                call_async(s.unlock())
-                self._json({"ok": True})
+                ok = call_async(s.unlock())
+                # 回读确认本地模拟坐标已清，才算真的恢复成功（旧实现无条件回 ok 会假报）
+                self._json({"ok": bool(ok) and s.last_location is None})
             elif base == "/route/start":
                 pts = [(float(x["lat"]), float(x["lng"])) for x in data.get("points", [])]
                 if len(pts) < 2:
@@ -453,6 +527,8 @@ def main():
     LOOP = asyncio.new_event_loop()
     asyncio.set_event_loop(LOOP)
     threading.Thread(target=run_http, daemon=True).start()
+    log.info("driver v%s 已启动（127.0.0.1:%s，令牌校验：%s）",
+             DRIVER_VERSION, PORT, "开" if DRIVER_TOKEN else "关")
     # 设备会话由 server.py 通过 /connect 按需建立（支持多设备）
     LOOP.run_forever()
 

@@ -1,1 +1,10 @@
+# LocationPilot 依赖（driver 运行环境 .venv 使用）
+# pymobiledevice3 钉死版本：其 native 隧道 / RSD 解析为半私有实现，
+# 升级前先新开 venv 并行冒烟测试（连接 + 定位）再切换，勿原地直接升级。
 pymobiledevice3==11.29.0
+# server.py 生成本地 CA / HTTPS 证书直接依赖 cryptography；
+# 它同时是 pymobiledevice3 的传递依赖（在 .venv 内），此处显式声明防上游调整依赖时静默缺失。
+cryptography>=42
+# 注：完整的传递依赖锁定（lockfile）需在目标平台 macOS 上生成：
+#   .venv/bin/python -m pip freeze > requirements-lock.txt
+# 不要使用其他平台生成的 freeze 结果，平台相关轮子可能不一致。
