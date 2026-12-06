@@ -1,6 +1,6 @@
 # 📍 LocationPilot — iOS 定位模拟器（macOS）
 
-![platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![python](https://img.shields.io/badge/python-3.13-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![python](https://img.shields.io/badge/python-3.13-blue) ![version](https://img.shields.io/badge/version-v1.1.0-orange) ![license](https://img.shields.io/badge/license-MIT-green)
 
 在**自己的 iPhone / iPad** 上模拟系统定位的开源 macOS 工具，**无需越狱、无需破解**。底层只使用 Apple
 官方开发者调试服务（DVT `LocationSimulation`），通过开源项目
@@ -17,6 +17,24 @@
 > - 定位模拟只作用于系统定位接口，骗不过需要真实 GPS 信号或带额外风控校验的场景。
 > - 手表健康功能受**地区医疗器械监管**限制，能否开通取决于系统版本，系统更新后可能被收回；
 >   手表给出的健康读数**不构成医疗诊断**，身体不适请就医，风险与后果由使用者自行承担。
+
+---
+
+## ✨ 功能特性
+
+- **单点定位**：地图双击选点 / 经纬度输入 / 地点搜索，一键定位
+- **路线模拟**：多点路径，1–120 km/h 自动移动，支持单程 / 循环
+- **拟真运动曲线**：步行 / 骑行 / 驾车模式，真实加减速、驾车随机等红灯、步行速度自然波动，
+  并叠加米级 GPS 高斯噪声
+- **GPX 导入 / 导出**：支持现成的跑步骑行轨迹（`<trk>/<rte>/<wpt>`），路线可导出标准 GPX
+- **摇杆移动**：按住方向键持续平移，适合 AR / 游戏类实时控制
+- **历史轨迹**：自动记录最近 60 条，可回放、导出、删除（仅存本机 `history/`）
+- **收藏地点**：常用位置本地保存
+- **多设备并行**：多台 iPhone 同时接入时各自独立维持隧道、定位与路线
+- **USB / WiFi 双连接**：首次插线配对信任后，之后同一局域网内可拔线无线使用，界面实时显示
+  🔌 USB / 📶 WiFi 连接徽章
+- **恢复真实定位**：一键清除模拟，回到真实 GPS
+- **⌚ 开通向导**：系统定位 + 网络出口双锁定，把国行 Apple Watch 被隐藏的健康功能开出来（见下文专节）
 
 ---
 
@@ -43,7 +61,7 @@
 
 ---
 
-## 30 秒跑起来
+## 🚀 快速开始
 
 环境要求：一台 Mac（Apple Silicon / Intel 均可）、一根数据线、iPhone / iPad 系统 **iOS 17 及以上**。
 
@@ -65,6 +83,17 @@ Python）、pip 安装 `pymobiledevice3`、下载单文件版 go-ios 到 `bin/`�
 1. 数据线直连 Mac（不建议经过扩展坞），弹窗时点「**信任此电脑**」并输入锁屏密码；
 2. 「设置 → 隐私与安全性 → 开发者模式」打开开发者模式并重启；
 3. 网页左侧设备栏出现手机后点「**建立隧道**」，建立期间保持手机**解锁、屏幕常亮**，状态灯变蓝即成功。
+
+---
+
+## 📖 文档导航
+
+| 文档 | 内容 |
+|---|---|
+| 本页（README） | 功能、快速开始、开通向导、常见问题 |
+| [HANDOFF.md](HANDOFF.md) | 交接文档：模块职责、不能破坏的设计约束、真机回归清单（二次开发先读这份） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本更新记录（当前 v1.1.0） |
+| [LICENSE](LICENSE) | MIT 许可证 |
 
 ---
 
@@ -108,23 +137,6 @@ Safari 只允许在 HTTPS 安全上下文读取系统定位。本工具在 58767
 
 ---
 
-## 日常定位模拟功能
-
-- **单点定位**：地图双击选点 / 经纬度输入 / 地点搜索，一键定位
-- **路线模拟**：多点路径，1–120 km/h 自动移动，支持单程 / 循环
-- **拟真运动曲线**：步行 / 骑行 / 驾车模式，真实加减速、驾车随机等红灯、步行速度自然波动，
-  并叠加米级 GPS 高斯噪声
-- **GPX 导入 / 导出**：支持现成的跑步骑行轨迹（`<trk>/<rte>/<wpt>`），路线可导出标准 GPX
-- **摇杆移动**：按住方向键持续平移，适合 AR / 游戏类实时控制
-- **历史轨迹**：自动记录最近 60 条，可回放、导出、删除（仅存本机 `history/`）
-- **收藏地点**：常用位置本地保存
-- **多设备并行**：多台 iPhone 同时接入时各自独立维持隧道、定位与路线
-- **USB / WiFi 双连接**：首次插线配对信任后，之后同一局域网内可拔线无线使用，界面实时显示
-  🔌 USB / 📶 WiFi 连接徽章
-- **恢复真实定位**：一键清除模拟，回到真实 GPS
-
----
-
 ## 工作原理
 
 iOS 17 起第三方无法直接改写 GPS，只能走 Apple 的开发者调试通道：
@@ -163,6 +175,9 @@ curl -X POST localhost:58766/clear -H 'Content-Type: application/json' -d '{"udi
 端口约定：Web HTTP `58765`（可用环境变量 `LP_PORT` 改）、HTTPS `58767`（`LP_HTTPS_PORT`）、
 驱动本地 HTTP `127.0.0.1:58766`。
 
+> 二次开发前请先读 [HANDOFF.md](HANDOFF.md)：里面有不能破坏的设计约束（免 root、两层解释器
+> 分工、CA 只信任一次等）和真机回归清单。
+
 ---
 
 ## 常见问题
@@ -186,6 +201,21 @@ curl -X POST localhost:58766/clear -H 'Content-Type: application/json' -d '{"udi
 
 ---
 
+## ⚠️ 已知限制
+
+- **v1.1.0 的真机回归尚未完成**：该版本已通过语法校验，但「设备发现 → 建隧道 → 单点 / 路线 /
+  摇杆 → 向导锁定 / 验证 / 恢复」的完整真机回归需在 Mac + iPhone 上按 HANDOFF.md 的清单实测
+  确认；本仓库没有自动化测试与 CI，回归全靠真机手测。
+- **向导的地区校验粒度有限**：IP 出口只校验到国家码，且定位判据为「距目标点 <50km」，
+  深港这类近距离场景可能把真实定位误判为已通过，临界情况请人工复核。
+- **依赖未做完整锁定**：`requirements.txt` 只钉死了 `pymobiledevice3` 本体，传递依赖仍浮动；
+  完整 lockfile 需在 macOS 上生成（方法见 requirements.txt 注释）。
+- **底层通道随 iOS 大版本有变数**：native 隧道与 RSD 解析是 pymobiledevice3 的半私有实现，
+  iOS 大版本更新可能变更 CoreDevice 细节；升级 pymobiledevice3 前先新开 venv 并行冒烟测试，
+  不要原地直接升级。
+
+---
+
 ## 目录结构
 
 ```
@@ -197,6 +227,7 @@ LocationPilot/
 ├── discover.py             # 设备发现（native browse + ioreg 物理连接判定）
 ├── requirements.txt
 ├── web/                    # Leaflet 地图前端（index.html / app.js / style.css）
+├── docs/screenshots/       # 本页预览图
 ├── .venv/                  # 自动生成，已忽略
 ├── bin/                    # go-ios 等运行时二进制，自动下载，已忽略
 ├── certs/                  # 本地 CA 与服务器证书，首次启动自动生成，已忽略
@@ -208,6 +239,12 @@ LocationPilot/
 - [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) — iOS 17+ CoreDevice / DVT 能力
 - [go-ios](https://github.com/danielpaulus/go-ios) — 跨平台 iOS 设备通信
 - [Leaflet](https://leafletjs.com/)、OpenStreetMap / CARTO 瓦片、Nominatim、ipwho.is
+
+## 📝 后记
+
+这是一个在自有 iPhone + Apple Watch 上实际跑通、并持续自用的个人开源项目：定位模拟与
+开通向导（高血压通知、睡眠呼吸暂停）均已在作者设备上开启成功。v1.1.0 是一次基于完整代码
+审阅的安全与可靠性修复，审阅清单与后续优化目标都记在 HANDOFF.md 里，欢迎对照提 Issue / PR。
 
 ## 许可证
 
